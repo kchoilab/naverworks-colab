@@ -2,7 +2,7 @@
 
 Small Python helper for accessing **NAVER WORKS Drive** from Google Colab.
 
-This repository is intended for use within the KChoiLab and provides a simpler interface for:
+This repository is intended for use within the lab and provides a simpler interface for:
 
 - logging into NAVER WORKS from Colab
 - accessing the lab shared drive

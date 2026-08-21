@@ -14,6 +14,7 @@ NAVER WORKS My Drive.
 from __future__ import annotations
 
 import secrets
+import time
 import urllib.parse
 from datetime import datetime, timezone
 from getpass import getpass
@@ -51,6 +52,8 @@ class NaverWorksDrive:
         self.shared_drive_name = shared_drive_name
 
         self.access_token: Optional[str] = None
+        self.refresh_token: Optional[str] = None
+        self.access_token_expires_at: Optional[float] = None
         self.session: Optional[requests.Session] = None
         self.shared_drive_id: Optional[str] = None
 
@@ -111,17 +114,16 @@ class NaverWorksDrive:
             r.raise_for_status()
 
         token_data = r.json()
-        self.access_token = token_data["access_token"]
+        self._store_token_response(token_data, initial_login=True)
 
         self.session = requests.Session()
-        self.session.headers.update({
-            "Authorization": f"Bearer {self.access_token}"
-        })
+        self._update_session_authorization()
 
         print("NAVER WORKS 로그인 성공")
 
     def connect(self) -> None:
         self._require_login()
+        self._ensure_access_token()
 
         r = self._check(
             self.session.get(
@@ -308,6 +310,80 @@ class NaverWorksDrive:
 
     # ---------- Internal helpers ----------
 
+    def _store_token_response(
+        self,
+        token_data: dict,
+        initial_login: bool = False,
+    ) -> None:
+        """Store Access/Refresh Tokens and calculate Access Token expiry."""
+        self.access_token = token_data["access_token"]
+
+        new_refresh_token = token_data.get("refresh_token")
+        if new_refresh_token:
+            self.refresh_token = new_refresh_token
+        elif initial_login and not self.refresh_token:
+            raise RuntimeError(
+                "NAVER WORKS가 Refresh Token을 반환하지 않았습니다."
+            )
+
+        expires_in = int(token_data.get("expires_in", 3600))
+        self.access_token_expires_at = time.time() + expires_in
+
+    def _update_session_authorization(self) -> None:
+        if self.session is not None and self.access_token:
+            self.session.headers.update({
+                "Authorization": f"Bearer {self.access_token}"
+            })
+
+    def _access_token_needs_refresh(self) -> bool:
+        if not self.access_token:
+            return True
+
+        if self.access_token_expires_at is None:
+            return True
+
+        # Refresh one minute early to avoid expiring during an API request.
+        return time.time() >= (self.access_token_expires_at - 60)
+
+    def refresh_access_token(self) -> None:
+        """Refresh the Access Token without asking the user to log in again."""
+        if not self.refresh_token:
+            raise RuntimeError(
+                "Refresh Token이 없습니다. login()을 다시 실행하세요."
+            )
+
+        r = requests.post(
+            TOKEN_URL,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data={
+                "refresh_token": self.refresh_token,
+                "grant_type": "refresh_token",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            },
+        )
+
+        if not r.ok:
+            print("Access Token 갱신 실패")
+            print("HTTP status:", r.status_code)
+            print(r.text)
+            r.raise_for_status()
+
+        # If Refresh Token Rotation is ON, NAVER WORKS returns a new
+        # refresh_token. _store_token_response() replaces the previous one.
+        # If Rotation is OFF, no new refresh_token is returned, so the
+        # existing refresh_token is retained.
+        self._store_token_response(r.json())
+        self._update_session_authorization()
+
+        print("Access Token 자동 갱신 완료")
+
+    def _ensure_access_token(self) -> None:
+        self._require_login()
+
+        if self._access_token_needs_refresh():
+            self.refresh_access_token()
+
     def _require_login(self) -> None:
         if self.session is None or self.access_token is None:
             raise RuntimeError("먼저 login()을 실행하세요.")
@@ -333,6 +409,7 @@ class NaverWorksDrive:
 
     def _drive_root_url(self, drive: str) -> str:
         self._require_login()
+        self._ensure_access_token()
 
         if drive == "shared":
             if not self.shared_drive_id:
@@ -525,6 +602,8 @@ class NaverWorksDrive:
         local_path = Path(local_path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
+        self._ensure_access_token()
+
         with requests.get(
             download_url,
             headers={"Authorization": f"Bearer {self.access_token}"},
@@ -575,6 +654,8 @@ class NaverWorksDrive:
         )
 
         upload_url = r.json()["uploadUrl"]
+
+        self._ensure_access_token()
 
         with open(local_path, "rb") as f:
             upload = requests.post(
