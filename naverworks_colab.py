@@ -1,14 +1,14 @@
 """
 NAVER WORKS Drive helper for Google Colab.
 
-Shared-drive structure:
-users/
-├── student 1/
-├── student 2/
+Shared-drive layout:
+/
+├── student1/
+├── student2/
 └── ...
 
-Each student works inside users/<student_folder>/ and may also use their own
-NAVER WORKS My Drive.
+Each user connects directly to their assigned top-level shared drive.
+They may also use their own NAVER WORKS My Drive.
 """
 
 from __future__ import annotations
@@ -34,22 +34,20 @@ class NaverWorksDrive:
         self,
         client_id: str,
         client_secret: str,
-        student_folder: str,
+        shared_drive_name: str,
         redirect_uri: str = "https://kchoilab.com/naverworks-auth/",
-        shared_drive_name: str = "users",
     ):
         if not client_id:
             raise ValueError("client_id is required.")
         if not client_secret:
             raise ValueError("client_secret is required.")
-        if not student_folder or not student_folder.strip():
-            raise ValueError("student_folder is required.")
+        if not shared_drive_name or not shared_drive_name.strip():
+            raise ValueError("shared_drive_name is required.")
 
         self.client_id = client_id
         self.client_secret = client_secret
-        self.student_folder = student_folder.strip().strip("/")
+        self.shared_drive_name = shared_drive_name.strip().strip("/")
         self.redirect_uri = redirect_uri
-        self.shared_drive_name = shared_drive_name
 
         self.access_token: Optional[str] = None
         self.refresh_token: Optional[str] = None
@@ -122,6 +120,7 @@ class NaverWorksDrive:
         print("NAVER WORKS 로그인 성공")
 
     def connect(self) -> None:
+        """Connect to the configured top-level shared drive and My Drive."""
         self._require_login()
         self._ensure_access_token()
 
@@ -140,8 +139,14 @@ class NaverWorksDrive:
         ]
 
         if not matches:
+            visible = [
+                d.get("name")
+                for d in shared_drives
+                if d.get("name")
+            ]
             raise RuntimeError(
-                f"공동 드라이브 '{self.shared_drive_name}'를 찾지 못했습니다."
+                f"공동 드라이브 '{self.shared_drive_name}'를 찾지 못했습니다.\n"
+                f"현재 확인 가능한 공동 드라이브: {visible}"
             )
 
         if len(matches) > 1:
@@ -151,29 +156,6 @@ class NaverWorksDrive:
 
         self.shared_drive_id = matches[0]["sharedriveId"]
 
-        root_items = self._list_children("shared", None)
-
-        student_match = next(
-            (
-                item for item in root_items
-                if item.get("fileType") == "FOLDER"
-                and item.get("fileName") == self.student_folder
-            ),
-            None,
-        )
-
-        if student_match is None:
-            visible = [
-                item.get("fileName")
-                for item in root_items
-                if item.get("fileType") == "FOLDER"
-            ]
-            raise RuntimeError(
-                f"{self.shared_drive_name}/{self.student_folder}/ "
-                f"폴더를 찾지 못했습니다.\n"
-                f"현재 확인 가능한 폴더: {visible}"
-            )
-
         self._check(
             self.session.get(
                 f"{API_BASE}/users/me/drive/files",
@@ -182,68 +164,69 @@ class NaverWorksDrive:
         )
 
         print("Drive 연결 성공")
-        print(
-            f"공동 드라이브: "
-            f"{self.shared_drive_name}/{self.student_folder}/"
-        )
+        print(f"공동 드라이브: /{self.shared_drive_name}/")
         print("내 드라이브: 사용 가능")
 
-    # ---------- Student shared folder ----------
+    # ---------- Shared drive ----------
 
-    def download_student(
+    def download(
         self,
         remote_folder: str,
         remote_name: str,
         local_dir: str = "/content",
         local_name: Optional[str] = None,
     ) -> str:
+        """Download one file from the configured shared drive."""
         return self._download_one(
             "shared",
-            self._student_path(remote_folder),
+            remote_folder,
             remote_name,
             local_dir,
             local_name,
         )
 
-    def upload_student(
+    def upload(
         self,
         local_path: str,
         remote_folder: str = "/",
         remote_name: Optional[str] = None,
         overwrite: bool = True,
     ):
+        """Upload one file to the configured shared drive."""
         return self._upload_one(
             "shared",
             local_path,
-            self._student_path(remote_folder),
+            remote_folder,
             remote_name,
             overwrite,
         )
 
-    def download_student_folder(
+    def download_folder(
         self,
         remote_folder: str,
         local_parent: str = "/content",
         local_name: Optional[str] = None,
     ) -> str:
+        """Download a shared-drive folder recursively."""
         return self._download_folder(
             "shared",
-            self._student_path(remote_folder),
+            remote_folder,
             local_parent,
             local_name,
         )
 
-    def upload_student_folder(
+    def upload_folder(
         self,
         local_folder: str,
         remote_parent: str = "/",
         remote_name: Optional[str] = None,
         overwrite: bool = True,
     ) -> str:
+        """Upload a folder recursively to the configured shared drive."""
         return self._upload_folder(
             "shared",
             local_folder,
-            self._student_path(remote_parent),
+            remote_parent,
             remote_name,
             overwrite,
         )
@@ -400,12 +383,6 @@ class NaverWorksDrive:
         if path is None or path in ("", "/"):
             return []
         return [p for p in str(path).strip("/").split("/") if p]
-
-    def _student_path(self, path: str = "/") -> str:
-        path = str(path or "/").strip("/")
-        if not path:
-            return f"/{self.student_folder}"
-        return f"/{self.student_folder}/{path}"
 
     def _drive_root_url(self, drive: str) -> str:
         self._require_login()
